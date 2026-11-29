@@ -14,7 +14,7 @@ let mode = "login";
 let editing = null;
 let filterOpen = false;
 
-const carBrands = ["Abarth","Acura","Alfa Romeo","Audi","BMW","BYD","Citroën","Chevrolet","Chrysler","Dodge","Fiat","Ford","Genesis","Honda","Hyundai","Jeep","Kia","Land Rover","Mercedes-Benz","Mini","Mitsubishi","Nissan","Peugeot","Porsche","Ram","Renault","Seat","Škoda","Subaru","Suzuki","Toyota","Volkswagen","Volvo"];
+const carBrands = ["Abarth","Acura","Alfa Romeo","Audi","BAIC","BMW","BYD","CAOA Chery","Changan","Chery","Chevrolet","Chrysler","Citroën","Dodge","Ferrari","Fiat","Ford","GAC","Geely","Genesis","GWM","Honda","Hyundai","JAC Motors","Jaecoo","Jaguar","Jeep","Kia","Lamborghini","Land Rover","Lexus","Lifan","Maserati","Mazda","Mercedes-Benz","MG","Mini","Mitsubishi","Nissan","Omoda","Peugeot","Porsche","Ram","Renault","Seat","Škoda","Subaru","Suzuki","Toyota","Troller","Volkswagen","Volvo"];
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
@@ -237,7 +237,6 @@ function recordCard(record) {
         ${record.fabricante_tinta ? `<p class="sample-maker">${esc(record.fabricante_tinta)}</p>` : ""}
         <div class="sample-title-row"><h2>${esc(title)}</h2>${record.codigo_cor ? `<span class="color-code">${esc(record.codigo_cor)}</span>` : ""}</div>
         ${vehicle ? `<p class="vehicle-line">${esc(vehicle)}</p>` : ""}
-        ${record.localizacao ? `<p class="location-line"><span>◆</span> ${esc(record.localizacao)}</p>` : ""}
         ${record.observacoes ? `<p class="notes-line">${esc(record.observacoes)}</p>` : ""}
         <div class="card-actions">
           <button class="text-button" data-edit="${esc(record.id)}">Editar</button>
@@ -290,7 +289,7 @@ function renderFilters() {
     <div class="filter-panel">
       <label>Marca<select id="brand-filter"><option value="">Todas</option>${unique("marca_veiculo").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
       <label>Fabricante<select id="paint-filter"><option value="">Todos</option>${unique("fabricante_tinta").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
-      <label>Acabamento<select id="finish-filter"><option value="">Todos</option>${unique("acabamento").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
+      <label>Tipo de Tinta<select id="finish-filter"><option value="">Todos</option>${unique("acabamento").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
       <button class="button quiet clear-filters" id="clear-filters">Limpar filtros</button>
     </div>`;
   document.getElementById("brand-filter").onchange = applyFilters;
@@ -305,7 +304,7 @@ function applyFilters() {
   const paint = document.getElementById("paint-filter")?.value || "";
   const finish = document.getElementById("finish-filter")?.value || "";
   const filtered = records.filter(record => {
-    const haystack = [record.nome,record.fabricante_tinta,record.codigo_cor,record.marca_veiculo,record.modelo_veiculo,record.ano_veiculo,record.localizacao,record.observacoes].join(" ").toLowerCase();
+    const haystack = [record.nome,record.fabricante_tinta,record.codigo_cor,record.marca_veiculo,record.modelo_veiculo,record.ano_veiculo,record.observacoes].join(" ").toLowerCase();
     return (!search || haystack.includes(search)) && (!brand || record.marca_veiculo === brand) && (!paint || record.fabricante_tinta === paint) && (!finish || record.acabamento === finish);
   });
   document.getElementById("record-count").textContent = recordsLoading
@@ -324,9 +323,12 @@ function applyFilters() {
 
 function openRecord(record = null) {
   editing = record;
-  const r = record || {nome:"",fabricante_tinta:"",codigo_cor:"",marca_veiculo:"",modelo_veiculo:"",ano_veiculo:"",acabamento:"",localizacao:"",observacoes:"",foto_url:""};
+  const r = record || {nome:"",fabricante_tinta:"",codigo_cor:"",marca_veiculo:"",modelo_veiculo:"",ano_veiculo:"",acabamento:"",observacoes:"",foto_url:""};
   const selectedPaint = paintBrands.find(value => value.toLocaleLowerCase("pt-BR") === (r.fabricante_tinta || "").toLocaleLowerCase("pt-BR"));
   const paintOptions = [...paintBrands, ...(r.fabricante_tinta && !selectedPaint ? [r.fabricante_tinta] : [])];
+  const paintTypes = ["Poliester","Pu","Duco","Sintetico","Ultrabase"];
+  const typeOptions = [...paintTypes, ...(r.acabamento && !paintTypes.includes(r.acabamento) ? [r.acabamento] : [])];
+  const carBrandOptions = [...carBrands, ...(r.marca_veiculo && !carBrands.includes(r.marca_veiculo) ? [r.marca_veiculo] : [])];
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
@@ -337,11 +339,10 @@ function openRecord(record = null) {
           <label class="wide-field">Nome da cor<input name="nome" required value="${esc(r.nome)}"></label>
           <label>Fabricante da tinta<select name="fabricante_tinta"><option value="">Selecione</option>${paintOptions.map(v => `<option value="${esc(v)}" ${((selectedPaint || r.fabricante_tinta)===v)?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
           <label>Código da cor<input name="codigo_cor" value="${esc(r.codigo_cor)}"></label>
-          <label>Marca do veículo<select name="marca_veiculo"><option value="">Selecione</option>${carBrands.map(v => `<option ${r.marca_veiculo===v?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
+          <label>Marca do veículo<input name="marca_veiculo" value="${esc(r.marca_veiculo)}" list="car-brand-options" placeholder="Digite ou selecione uma marca" autocomplete="off"><datalist id="car-brand-options">${carBrandOptions.map(v => `<option value="${esc(v)}"></option>`).join("")}</datalist></label>
           <label>Modelo do veículo<input name="modelo_veiculo" value="${esc(r.modelo_veiculo)}"></label>
           <label>Ano do veículo<input name="ano_veiculo" value="${esc(r.ano_veiculo)}"></label>
-          <label>Acabamento<select name="acabamento"><option value="">Selecione</option>${["Sólida","Metálica","Perolizada","Fosca","Satinada"].map(v => `<option ${r.acabamento===v?"selected":""}>${v}</option>`).join("")}</select></label>
-          <label>Localização<input name="localizacao" value="${esc(r.localizacao)}" placeholder="Ex.: Gaveta A - 12"></label>
+          <label>Tipo de Tinta<select name="acabamento"><option value="">Selecione</option>${typeOptions.map(v => `<option value="${esc(v)}" ${r.acabamento===v?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
           <label class="wide-field">Observações<textarea name="observacoes" rows="3">${esc(r.observacoes)}</textarea></label>
           <label class="wide-field">Foto da chapinha<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="URL da imagem"></label>
         </div>
@@ -373,7 +374,7 @@ function openRecord(record = null) {
         modelo_veiculo:values.modelo_veiculo || null,
         ano_veiculo:values.ano_veiculo || null,
         acabamento:values.acabamento || null,
-        localizacao:values.localizacao || null,
+        localizacao:record?.localizacao || null,
         observacoes:values.observacoes || null,
         foto_path:record?.foto_path || null,
         foto_url:values.foto_url || null
