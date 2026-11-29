@@ -14,7 +14,7 @@ O site usa uma chave pública (`publishable`) no cliente para autenticação. Es
 
 Execute `database.sql` no SQL Editor do seu projeto Supabase. As políticas RLS restringem os registros ao usuário autenticado.
 
-Observação: nesta versão, as chapinhas são guardadas no armazenamento local do navegador. Para sincronizar o acervo entre dispositivos, é necessário conectar as operações de cadastro, consulta, edição e exclusão à tabela Supabase.
+O acervo é carregado e salvo na tabela `chapinhas` do Supabase. Registros que ainda estejam salvos apenas neste navegador podem ser importados após entrar na conta.
 
 ## Publicar na Vercel
 

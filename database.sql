@@ -21,6 +21,9 @@ create table if not exists public.chapinhas (
   constraint chapinhas_nome_nao_vazio check (length(trim(nome)) > 0)
 );
 
+alter table public.chapinhas
+  add column if not exists foto_url text;
+
 create index if not exists chapinhas_user_created_idx
   on public.chapinhas (user_id, created_at desc);
 

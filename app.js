@@ -3,8 +3,12 @@ const SUPABASE_KEY = "sb_publishable_shSQTOvEcRxeOefU1f_kmg_4yB2I_BB";
 
 const $app = document.getElementById("app");
 const sessionKey = "chapinhas-session";
+const localRecordsKey = "chapinhas-records";
 let session = JSON.parse(localStorage.getItem(sessionKey) || "null");
-let records = JSON.parse(localStorage.getItem("chapinhas-records") || "[]");
+let records = [];
+let pendingLocalRecords = JSON.parse(localStorage.getItem(localRecordsKey) || "[]");
+let recordsLoading = false;
+let localImportDismissed = false;
 const paintBrands = ["Lazzuril", "Brazilian", "Weg", "Maquina"];
 let mode = "login";
 let editing = null;
@@ -16,19 +20,157 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
 }
 
-function saveRecords() {
-  localStorage.setItem("chapinhas-records", JSON.stringify(records));
+async function requestJson(url, options) {
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error("Não foi possível conectar ao Supabase. Verifique a conexão e o status do projeto.");
+    }
+    throw error;
+  }
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!response.ok) {
+    const message = typeof data === "object" && data
+      ? data.msg || data.message || data.error_description || data.details || data.hint
+      : data;
+    const error = new Error(message || `A solicitação ao Supabase falhou (HTTP ${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
 }
 
 async function auth(endpoint, body) {
-  const response = await fetch(`${SUPABASE_URL}/auth/v1/${endpoint}`, {
+  return requestJson(`${SUPABASE_URL}/auth/v1/${endpoint}`, {
     method:"POST",
     headers:{ apikey:SUPABASE_KEY, "Content-Type":"application/json" },
     body:JSON.stringify(body)
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.msg || data.error_description || data.message || "Não foi possível realizar a operação.");
-  return data;
+}
+
+async function databaseRequest(path, options = {}, canRefresh = true) {
+  if (!session?.access_token) throw new Error("Sua sessão expirou. Entre novamente.");
+  const headers = {
+    apikey:SUPABASE_KEY,
+    Authorization:`Bearer ${session.access_token}`,
+    ...(options.body ? { "Content-Type":"application/json" } : {}),
+    ...options.headers
+  };
+  try {
+    return await requestJson(`${SUPABASE_URL}/rest/v1/${path}`, { ...options, headers });
+  } catch (error) {
+    if (error.status === 401 && canRefresh && session.refresh_token) {
+      session = await auth("token?grant_type=refresh_token", { refresh_token:session.refresh_token });
+      localStorage.setItem(sessionKey, JSON.stringify(session));
+      return databaseRequest(path, options, false);
+    }
+    throw error;
+  }
+}
+
+function currentUserId() {
+  if (!session?.user?.id) throw new Error("Não foi possível identificar sua conta. Entre novamente.");
+  return session.user.id;
+}
+
+function showSyncMessage(message = "", type = "success") {
+  const el = document.getElementById("sync-status");
+  if (el) el.innerHTML = message ? `<p class="alert ${type}">${esc(message)}</p>` : "";
+}
+
+async function loadRecords() {
+  recordsLoading = true;
+  applyFilters();
+  showSyncMessage("Sincronizando acervo...");
+  try {
+    records = await databaseRequest("chapinhas?select=id,user_id,nome,fabricante_tinta,codigo_cor,marca_veiculo,modelo_veiculo,ano_veiculo,acabamento,localizacao,observacoes,foto_path,foto_url,created_at,updated_at&order=created_at.desc");
+    recordsLoading = false;
+    renderFilters();
+    applyFilters();
+    renderLocalImport();
+    showSyncMessage("");
+  } catch (error) {
+    recordsLoading = false;
+    applyFilters();
+    showSyncMessage(`Não foi possível sincronizar o acervo. ${error.message}`, "error");
+  }
+}
+
+function renderLocalImport() {
+  const panel = document.getElementById("local-import");
+  if (!panel) return;
+  if (!pendingLocalRecords.length || localImportDismissed) {
+    panel.innerHTML = "";
+    return;
+  }
+  const duplicateNote = records.length
+    ? " Se já houver chapinhas iguais na conta, a importação poderá criar duplicatas."
+    : "";
+  panel.innerHTML = `
+    <div class="alert success">
+      Encontramos ${pendingLocalRecords.length} ${pendingLocalRecords.length === 1 ? "chapinha salva" : "chapinhas salvas"} neste navegador. Deseja importar para sua conta?${duplicateNote}
+      <div class="dialog-actions">
+        <button class="button primary" id="import-local-records">Importar para minha conta</button>
+        <button class="button quiet" id="dismiss-local-import">Depois</button>
+      </div>
+    </div>`;
+  document.getElementById("import-local-records").onclick = importLocalRecords;
+  document.getElementById("dismiss-local-import").onclick = () => {
+    localImportDismissed = true;
+    panel.innerHTML = "";
+  };
+}
+
+async function importLocalRecords() {
+  const button = document.getElementById("import-local-records");
+  if (button) button.disabled = true;
+  showSyncMessage("Importando chapinhas locais...");
+  try {
+    const userId = currentUserId();
+    const now = new Date().toISOString();
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const payload = pendingLocalRecords.map(record => ({
+      id:uuidPattern.test(String(record.id)) ? record.id : crypto.randomUUID(),
+      user_id:userId,
+      nome:record.nome,
+      fabricante_tinta:record.fabricante_tinta || null,
+      codigo_cor:record.codigo_cor || null,
+      marca_veiculo:record.marca_veiculo || null,
+      modelo_veiculo:record.modelo_veiculo || null,
+      ano_veiculo:record.ano_veiculo || null,
+      acabamento:record.acabamento || null,
+      localizacao:record.localizacao || null,
+      observacoes:record.observacoes || null,
+      foto_path:record.foto_path || null,
+      foto_url:record.foto_url || null,
+      created_at:record.created_at || now,
+      updated_at:record.updated_at || now
+    }));
+    pendingLocalRecords = payload;
+    localStorage.setItem(localRecordsKey, JSON.stringify(payload));
+    await databaseRequest("chapinhas?on_conflict=id", {
+      method:"POST",
+      headers:{ Prefer:"resolution=merge-duplicates,return=minimal" },
+      body:JSON.stringify(payload)
+    });
+    localStorage.removeItem(localRecordsKey);
+    pendingLocalRecords = [];
+    await loadRecords();
+    showSyncMessage(`${payload.length} ${payload.length === 1 ? "chapinha importada" : "chapinhas importadas"} para sua conta.`, "success");
+  } catch (error) {
+    showSyncMessage(`Não foi possível importar as chapinhas locais. ${error.message}`, "error");
+    renderLocalImport();
+  }
 }
 
 function renderAuth(message = "", messageType = "error") {
@@ -121,6 +263,8 @@ function renderApp() {
         <div class="searchbox"><span class="search-icon">⌕</span><input id="search" placeholder="Buscar por nome, fabricante, código ou modelo..."></div>
         <button class="button outline filter-button" id="toggle-filter">▾ Filtros</button>
       </div>
+      <div id="sync-status" class="page-alert"></div>
+      <div id="local-import" class="page-alert"></div>
       <div id="filter-panel"></div>
       <div class="collection-meta"><span id="record-count"></span><span>Ordenado por mais recente</span></div>
       <div id="cards" class="card-grid"></div>
@@ -132,6 +276,7 @@ function renderApp() {
   document.getElementById("search").oninput = applyFilters;
   renderFilters();
   applyFilters();
+  loadRecords();
 }
 
 function unique(field) {
@@ -163,9 +308,15 @@ function applyFilters() {
     const haystack = [record.nome,record.fabricante_tinta,record.codigo_cor,record.marca_veiculo,record.modelo_veiculo,record.ano_veiculo,record.localizacao,record.observacoes].join(" ").toLowerCase();
     return (!search || haystack.includes(search)) && (!brand || record.marca_veiculo === brand) && (!paint || record.fabricante_tinta === paint) && (!finish || record.acabamento === finish);
   });
-  document.getElementById("record-count").textContent = `${filtered.length} ${filtered.length === 1 ? "chapinha" : "chapinhas"}`;
+  document.getElementById("record-count").textContent = recordsLoading
+    ? "Sincronizando..."
+    : `${filtered.length} ${filtered.length === 1 ? "chapinha" : "chapinhas"}`;
   const cards = document.getElementById("cards");
-  cards.innerHTML = filtered.length ? filtered.map(recordCard).join("") : `<div class="empty-state wide-field"><h2>Nenhuma chapinha encontrada</h2><p>Adicione uma nova amostra ou ajuste os filtros da busca.</p><button class="button primary" id="empty-add">Adicionar chapinha</button></div>`;
+  cards.innerHTML = recordsLoading
+    ? `<div class="empty-state wide-field"><p>Carregando seu acervo...</p></div>`
+    : filtered.length
+      ? filtered.map(recordCard).join("")
+      : `<div class="empty-state wide-field"><h2>Nenhuma chapinha encontrada</h2><p>Adicione uma nova amostra ou ajuste os filtros da busca.</p><button class="button primary" id="empty-add">Adicionar chapinha</button></div>`;
   cards.querySelectorAll("[data-edit]").forEach(button => button.onclick = () => openRecord(records.find(r => String(r.id) === button.dataset.edit)));
   cards.querySelectorAll("[data-delete]").forEach(button => button.onclick = () => deleteRecord(button.dataset.delete));
   document.getElementById("empty-add")?.addEventListener("click", () => openRecord());
@@ -194,6 +345,7 @@ function openRecord(record = null) {
           <label class="wide-field">Observações<textarea name="observacoes" rows="3">${esc(r.observacoes)}</textarea></label>
           <label class="wide-field">Foto da chapinha<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="URL da imagem"></label>
         </div>
+        <div id="record-error"></div>
         <div class="dialog-actions"><button type="button" class="button outline" id="cancel-record">Cancelar</button><button type="submit" class="button primary">${record ? "Salvar alterações" : "Adicionar chapinha"}</button></div>
       </form>
     </section>`;
@@ -202,24 +354,73 @@ function openRecord(record = null) {
   backdrop.onclick = event => { if (event.target === backdrop) close(); };
   document.getElementById("close-dialog").onclick = close;
   document.getElementById("cancel-record").onclick = close;
-  document.getElementById("record-form").onsubmit = event => {
+  document.getElementById("record-form").onsubmit = async event => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target).entries());
-    if (record) Object.assign(record, data);
-    else records.unshift({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), ...data, created_at:new Date().toISOString() });
-    saveRecords();
-    close();
-    renderFilters();
-    applyFilters();
+    const form = event.target;
+    const submitButton = form.querySelector('button[type="submit"]');
+    const errorBox = document.getElementById("record-error");
+    submitButton.disabled = true;
+    errorBox.innerHTML = "";
+    try {
+      const values = Object.fromEntries(new FormData(form).entries());
+      const userId = currentUserId();
+      const payload = {
+        user_id:userId,
+        nome:values.nome.trim(),
+        fabricante_tinta:values.fabricante_tinta || null,
+        codigo_cor:values.codigo_cor || null,
+        marca_veiculo:values.marca_veiculo || null,
+        modelo_veiculo:values.modelo_veiculo || null,
+        ano_veiculo:values.ano_veiculo || null,
+        acabamento:values.acabamento || null,
+        localizacao:values.localizacao || null,
+        observacoes:values.observacoes || null,
+        foto_path:record?.foto_path || null,
+        foto_url:values.foto_url || null
+      };
+      const saved = record
+        ? await databaseRequest(`chapinhas?id=eq.${encodeURIComponent(record.id)}&user_id=eq.${encodeURIComponent(userId)}`, {
+          method:"PATCH",
+          headers:{ Prefer:"return=representation" },
+          body:JSON.stringify(payload)
+        })
+        : await databaseRequest("chapinhas", {
+          method:"POST",
+          headers:{ Prefer:"return=representation" },
+          body:JSON.stringify(payload)
+        });
+      if (!Array.isArray(saved) || !saved[0]) {
+        throw new Error("O banco não confirmou a gravação da chapinha.");
+      }
+      if (record) records = records.map(item => item.id === record.id ? saved[0] : item);
+      else records.unshift(saved[0]);
+      close();
+      renderFilters();
+      applyFilters();
+    } catch (error) {
+      errorBox.innerHTML = `<p class="alert error">${esc(error.message)}</p>`;
+      submitButton.disabled = false;
+    }
   };
 }
 
-function deleteRecord(id) {
+async function deleteRecord(id) {
   if (!confirm("Deseja excluir esta chapinha?")) return;
-  records = records.filter(record => String(record.id) !== String(id));
-  saveRecords();
-  renderFilters();
-  applyFilters();
+  try {
+    const userId = currentUserId();
+    const deleted = await databaseRequest(`chapinhas?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(userId)}`, {
+      method:"DELETE",
+      headers:{ Prefer:"return=representation" }
+    });
+    if (!Array.isArray(deleted) || !deleted.length) {
+      throw new Error("O banco não encontrou a chapinha para excluir.");
+    }
+    records = records.filter(record => String(record.id) !== String(id));
+    renderFilters();
+    applyFilters();
+  } catch (error) {
+    showSyncMessage(`Não foi possível excluir a chapinha. ${error.message}`, "error");
+  }
 }
 
 if (session) renderApp();
