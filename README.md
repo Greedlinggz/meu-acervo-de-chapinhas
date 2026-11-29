@@ -18,4 +18,4 @@ O acervo é carregado e salvo na tabela `chapinhas` do Supabase. Registros que a
 
 ## Publicar na Vercel
 
-Importe este repositório na Vercel como site estático, usando a pasta raiz como diretório de saída e sem comando de build.
+O projeto está conectado à Vercel como site estático. A raiz do repositório é publicada sem comando de build; novos commits na branch `main` iniciam um deploy automaticamente.
