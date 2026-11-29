@@ -251,7 +251,7 @@ function renderApp() {
   $app.className = "app-shell";
   $app.innerHTML = `
     <header class="topbar">
-      <div class="wordmark"><span class="brand-mark small-mark">C</span><span>Meu Acervo de Chapinhas</span></div>
+      <div class="wordmark"><span class="brand-mark small-mark">C</span><span>Acervo.</span></div>
       <div class="account-actions"><button class="text-button" id="logout">Sair</button></div>
     </header>
     <main class="content">
