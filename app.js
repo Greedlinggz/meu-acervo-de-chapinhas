@@ -1,0 +1,226 @@
+const SUPABASE_URL = "https://qljhlvbrmibwzjkkrnfk.supabase.co";
+const SUPABASE_KEY = "sb_publishable_shSQTOvEcRxeOefU1f_kmg_4yB2I_BB";
+
+const $app = document.getElementById("app");
+const sessionKey = "chapinhas-session";
+let session = JSON.parse(localStorage.getItem(sessionKey) || "null");
+let records = JSON.parse(localStorage.getItem("chapinhas-records") || "[]");
+const paintBrands = ["Lazzuril", "Brazilian", "Weg", "Maquina"];
+let mode = "login";
+let editing = null;
+let filterOpen = false;
+
+const carBrands = ["Abarth","Acura","Alfa Romeo","Audi","BMW","BYD","Citroën","Chevrolet","Chrysler","Dodge","Fiat","Ford","Genesis","Honda","Hyundai","Jeep","Kia","Land Rover","Mercedes-Benz","Mini","Mitsubishi","Nissan","Peugeot","Porsche","Ram","Renault","Seat","Škoda","Subaru","Suzuki","Toyota","Volkswagen","Volvo"];
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
+}
+
+function saveRecords() {
+  localStorage.setItem("chapinhas-records", JSON.stringify(records));
+}
+
+async function auth(endpoint, body) {
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/${endpoint}`, {
+    method:"POST",
+    headers:{ apikey:SUPABASE_KEY, "Content-Type":"application/json" },
+    body:JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.msg || data.error_description || data.message || "Não foi possível realizar a operação.");
+  return data;
+}
+
+function renderAuth(message = "", messageType = "error") {
+  $app.className = "center-screen auth-background";
+  $app.innerHTML = `
+    <main class="auth-card">
+      <div class="brand-mark">C</div>
+      <p class="eyebrow">SEU CATÁLOGO PESSOAL</p>
+      <h1>${mode === "login" ? "Bem-vindo de volta" : "Crie sua conta"}</h1>
+      <p>${mode === "login" ? "Guarde as informações das suas chapinhas em um só lugar." : "Organize suas chapinhas e consulte seu acervo a qualquer momento."}</p>
+      ${message ? `<p class="alert ${messageType}">${esc(message)}</p>` : ""}
+      <form id="auth-form" class="form-stack">
+        ${mode === "signup" ? `<label>Nome completo<input id="full-name" type="text" required autocomplete="name"></label>` : ""}
+        <label>E-mail<input id="email" type="email" required autocomplete="email"></label>
+        <label>Senha<input id="password" type="password" required minlength="6" autocomplete="${mode === "login" ? "current-password" : "new-password"}"></label>
+        ${mode === "signup" ? `<label>Confirmar senha<input id="confirm-password" type="password" required minlength="6" autocomplete="new-password"></label>` : ""}
+        <button class="button primary full-width" type="submit">${mode === "login" ? "Entrar" : "Cadastrar"}</button>
+      </form>
+      <p class="auth-switch">${mode === "login" ? "Ainda não tem uma conta?" : "Já tem uma conta?"} <button class="text-button" id="switch-auth">${mode === "login" ? "Cadastre-se" : "Entrar"}</button></p>
+    </main>`;
+  document.getElementById("switch-auth").onclick = () => { mode = mode === "login" ? "signup" : "login"; renderAuth(); };
+  document.getElementById("auth-form").onsubmit = async event => {
+    event.preventDefault();
+    const email = document.getElementById("email").value.trim();
+    const password = document.getElementById("password").value;
+    const fullName = mode === "signup" ? document.getElementById("full-name").value.trim() : "";
+    try {
+      let data;
+      if (mode === "signup") {
+        if (password !== document.getElementById("confirm-password").value) {
+          renderAuth("As senhas não correspondem.");
+          return;
+        }
+        data = await auth("signup", { email, password, data: { full_name: fullName } });
+      } else {
+        data = await auth("token?grant_type=password", { email, password });
+      }
+      if (data.access_token) {
+        session = data;
+        localStorage.setItem(sessionKey, JSON.stringify(session));
+        renderApp();
+      } else if (mode === "signup") {
+        mode = "login";
+        renderAuth("Cadastro realizado. Verifique seu e-mail para confirmar a conta.", "success");
+      } else {
+        renderAuth("Não foi possível iniciar sua sessão.");
+      }
+    } catch (error) {
+      renderAuth(error.message);
+    }
+  };
+}
+
+function recordCard(record) {
+  const title = record.nome || "Chapinha sem nome";
+  const vehicle = [record.marca_veiculo, record.modelo_veiculo, record.ano_veiculo].filter(Boolean).join(" ");
+  return `
+    <article class="sample-card">
+      <div class="sample-image ${record.foto_url ? "has-photo" : ""}">
+        ${record.foto_url ? `<img src="${esc(record.foto_url)}" alt="${esc(title)}">` : `<div class="swatch"></div>`}
+        ${record.acabamento ? `<span class="finish-tag">${esc(record.acabamento)}</span>` : ""}
+      </div>
+      <div class="sample-info">
+        ${record.fabricante_tinta ? `<p class="sample-maker">${esc(record.fabricante_tinta)}</p>` : ""}
+        <div class="sample-title-row"><h2>${esc(title)}</h2>${record.codigo_cor ? `<span class="color-code">${esc(record.codigo_cor)}</span>` : ""}</div>
+        ${vehicle ? `<p class="vehicle-line">${esc(vehicle)}</p>` : ""}
+        ${record.localizacao ? `<p class="location-line"><span>◆</span> ${esc(record.localizacao)}</p>` : ""}
+        ${record.observacoes ? `<p class="notes-line">${esc(record.observacoes)}</p>` : ""}
+        <div class="card-actions">
+          <button class="text-button" data-edit="${esc(record.id)}">Editar</button>
+          <button class="text-button danger-text" data-delete="${esc(record.id)}">Excluir</button>
+        </div>
+      </div>
+    </article>`;
+}
+
+function renderApp() {
+  $app.className = "app-shell";
+  $app.innerHTML = `
+    <header class="topbar">
+      <div class="wordmark"><span class="brand-mark small-mark">C</span><span>Meu Acervo de Chapinhas</span></div>
+      <div class="account-actions"><button class="text-button" id="logout">Sair</button></div>
+    </header>
+    <main class="content">
+      <div class="intro-row">
+        <div><p class="eyebrow">MINHA COLEÇÃO</p><h1>Meu Acervo</h1><p class="subheading">Todas as suas amostras de tinta em um só lugar.</p></div>
+        <button class="button primary add-button" id="add-record"><span>＋</span> Adicionar chapinha</button>
+      </div>
+      <div class="toolbar">
+        <div class="searchbox"><span class="search-icon">⌕</span><input id="search" placeholder="Buscar por nome, fabricante, código ou modelo..."></div>
+        <button class="button outline filter-button" id="toggle-filter">▾ Filtros</button>
+      </div>
+      <div id="filter-panel"></div>
+      <div class="collection-meta"><span id="record-count"></span><span>Ordenado por mais recente</span></div>
+      <div id="cards" class="card-grid"></div>
+    </main>
+    <footer class="footer-note">Meu Acervo de Chapinhas</footer>`;
+  document.getElementById("logout").onclick = () => { session = null; localStorage.removeItem(sessionKey); renderAuth(); };
+  document.getElementById("add-record").onclick = () => openRecord();
+  document.getElementById("toggle-filter").onclick = () => { filterOpen = !filterOpen; renderFilters(); applyFilters(); };
+  document.getElementById("search").oninput = applyFilters;
+  renderFilters();
+  applyFilters();
+}
+
+function unique(field) {
+  return [...new Set(records.map(record => record[field]).filter(Boolean))].sort((a,b) => String(a).localeCompare(String(b),"pt-BR"));
+}
+
+function renderFilters() {
+  const panel = document.getElementById("filter-panel");
+  if (!filterOpen) { panel.innerHTML = ""; return; }
+  panel.innerHTML = `
+    <div class="filter-panel">
+      <label>Marca<select id="brand-filter"><option value="">Todas</option>${unique("marca_veiculo").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
+      <label>Fabricante<select id="paint-filter"><option value="">Todos</option>${unique("fabricante_tinta").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
+      <label>Acabamento<select id="finish-filter"><option value="">Todos</option>${unique("acabamento").map(v => `<option>${esc(v)}</option>`).join("")}</select></label>
+      <button class="button quiet clear-filters" id="clear-filters">Limpar filtros</button>
+    </div>`;
+  document.getElementById("brand-filter").onchange = applyFilters;
+  document.getElementById("paint-filter").onchange = applyFilters;
+  document.getElementById("finish-filter").onchange = applyFilters;
+  document.getElementById("clear-filters").onclick = () => { document.getElementById("brand-filter").value=""; document.getElementById("paint-filter").value=""; document.getElementById("finish-filter").value=""; applyFilters(); };
+}
+
+function applyFilters() {
+  const search = (document.getElementById("search")?.value || "").toLowerCase();
+  const brand = document.getElementById("brand-filter")?.value || "";
+  const paint = document.getElementById("paint-filter")?.value || "";
+  const finish = document.getElementById("finish-filter")?.value || "";
+  const filtered = records.filter(record => {
+    const haystack = [record.nome,record.fabricante_tinta,record.codigo_cor,record.marca_veiculo,record.modelo_veiculo,record.ano_veiculo,record.localizacao,record.observacoes].join(" ").toLowerCase();
+    return (!search || haystack.includes(search)) && (!brand || record.marca_veiculo === brand) && (!paint || record.fabricante_tinta === paint) && (!finish || record.acabamento === finish);
+  });
+  document.getElementById("record-count").textContent = `${filtered.length} ${filtered.length === 1 ? "chapinha" : "chapinhas"}`;
+  const cards = document.getElementById("cards");
+  cards.innerHTML = filtered.length ? filtered.map(recordCard).join("") : `<div class="empty-state wide-field"><h2>Nenhuma chapinha encontrada</h2><p>Adicione uma nova amostra ou ajuste os filtros da busca.</p><button class="button primary" id="empty-add">Adicionar chapinha</button></div>`;
+  cards.querySelectorAll("[data-edit]").forEach(button => button.onclick = () => openRecord(records.find(r => String(r.id) === button.dataset.edit)));
+  cards.querySelectorAll("[data-delete]").forEach(button => button.onclick = () => deleteRecord(button.dataset.delete));
+  document.getElementById("empty-add")?.addEventListener("click", () => openRecord());
+}
+
+function openRecord(record = null) {
+  editing = record;
+  const r = record || {nome:"",fabricante_tinta:"",codigo_cor:"",marca_veiculo:"",modelo_veiculo:"",ano_veiculo:"",acabamento:"",localizacao:"",observacoes:"",foto_url:""};
+  const selectedPaint = paintBrands.find(value => value.toLocaleLowerCase("pt-BR") === (r.fabricante_tinta || "").toLocaleLowerCase("pt-BR"));
+  const paintOptions = [...paintBrands, ...(r.fabricante_tinta && !selectedPaint ? [r.fabricante_tinta] : [])];
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <section class="record-dialog" role="dialog" aria-modal="true">
+      <div class="dialog-heading"><div><p class="eyebrow">CHAPINHA</p><h2>${record ? "Editar chapinha" : "Nova chapinha"}</h2></div><button class="close-button" id="close-dialog">×</button></div>
+      <form class="record-form" id="record-form">
+        <div class="form-grid">
+          <label class="wide-field">Nome da cor<input name="nome" required value="${esc(r.nome)}"></label>
+          <label>Fabricante da tinta<select name="fabricante_tinta"><option value="">Selecione</option>${paintOptions.map(v => `<option value="${esc(v)}" ${((selectedPaint || r.fabricante_tinta)===v)?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
+          <label>Código da cor<input name="codigo_cor" value="${esc(r.codigo_cor)}"></label>
+          <label>Marca do veículo<select name="marca_veiculo"><option value="">Selecione</option>${carBrands.map(v => `<option ${r.marca_veiculo===v?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
+          <label>Modelo do veículo<input name="modelo_veiculo" value="${esc(r.modelo_veiculo)}"></label>
+          <label>Ano do veículo<input name="ano_veiculo" value="${esc(r.ano_veiculo)}"></label>
+          <label>Acabamento<select name="acabamento"><option value="">Selecione</option>${["Sólida","Metálica","Perolizada","Fosca","Satinada"].map(v => `<option ${r.acabamento===v?"selected":""}>${v}</option>`).join("")}</select></label>
+          <label>Localização<input name="localizacao" value="${esc(r.localizacao)}" placeholder="Ex.: Gaveta A - 12"></label>
+          <label class="wide-field">Observações<textarea name="observacoes" rows="3">${esc(r.observacoes)}</textarea></label>
+          <label class="wide-field">Foto da chapinha<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="URL da imagem"></label>
+        </div>
+        <div class="dialog-actions"><button type="button" class="button outline" id="cancel-record">Cancelar</button><button type="submit" class="button primary">${record ? "Salvar alterações" : "Adicionar chapinha"}</button></div>
+      </form>
+    </section>`;
+  document.body.appendChild(backdrop);
+  const close = () => backdrop.remove();
+  backdrop.onclick = event => { if (event.target === backdrop) close(); };
+  document.getElementById("close-dialog").onclick = close;
+  document.getElementById("cancel-record").onclick = close;
+  document.getElementById("record-form").onsubmit = event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.target).entries());
+    if (record) Object.assign(record, data);
+    else records.unshift({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), ...data, created_at:new Date().toISOString() });
+    saveRecords();
+    close();
+    renderFilters();
+    applyFilters();
+  };
+}
+
+function deleteRecord(id) {
+  if (!confirm("Deseja excluir esta chapinha?")) return;
+  records = records.filter(record => String(record.id) !== String(id));
+  saveRecords();
+  renderFilters();
+  applyFilters();
+}
+
+if (session) renderApp();
+else renderAuth();
