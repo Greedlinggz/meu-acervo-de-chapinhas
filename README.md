@@ -16,6 +16,8 @@ Execute `database.sql` no SQL Editor do seu projeto Supabase. As políticas RLS 
 
 O acervo é carregado e salvo na tabela `chapinhas` do Supabase. Registros que ainda estejam salvos apenas neste navegador podem ser importados após entrar na conta.
 
+As fotos podem ser enviadas ao bucket privado `chapinhas` (JPG, PNG, WebP ou GIF, até 10 MB) ou informadas por URL. As URLs assinadas permitem exibir as imagens sem tornar o bucket público; as políticas de acesso ao Storage também estão em `database.sql`.
+
 ## Publicar na Vercel
 
 O projeto está conectado à Vercel como site estático. A raiz do repositório é publicada sem comando de build; novos commits na branch `main` iniciam um deploy automaticamente.

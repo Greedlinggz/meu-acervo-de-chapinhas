@@ -1,5 +1,13 @@
 const SUPABASE_URL = "https://qljhlvbrmibwzjkkrnfk.supabase.co";
 const SUPABASE_KEY = "sb_publishable_shSQTOvEcRxeOefU1f_kmg_4yB2I_BB";
+const PHOTO_BUCKET = "chapinhas";
+const MAX_PHOTO_SIZE = 10 * 1024 * 1024;
+const PHOTO_TYPES = {
+  "image/jpeg":"jpg",
+  "image/png":"png",
+  "image/webp":"webp",
+  "image/gif":"gif"
+};
 
 const $app = document.getElementById("app");
 const sessionKey = "chapinhas-session";
@@ -78,6 +86,81 @@ async function databaseRequest(path, options = {}, canRefresh = true) {
   }
 }
 
+async function storageRequest(path, options = {}, canRefresh = true) {
+  if (!session?.access_token) throw new Error("Sua sessão expirou. Entre novamente.");
+  const headers = {
+    apikey:SUPABASE_KEY,
+    Authorization:`Bearer ${session.access_token}`,
+    ...(typeof options.body === "string" ? { "Content-Type":"application/json" } : {}),
+    ...options.headers
+  };
+  try {
+    return await requestJson(`${SUPABASE_URL}/storage/v1/${path}`, { ...options, headers });
+  } catch (error) {
+    if (error.status === 401 && canRefresh && session.refresh_token) {
+      session = await auth("token?grant_type=refresh_token", { refresh_token:session.refresh_token });
+      localStorage.setItem(sessionKey, JSON.stringify(session));
+      return storageRequest(path, options, false);
+    }
+    throw error;
+  }
+}
+
+function encodeStoragePath(path) {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+function resolveStorageUrl(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (path.startsWith("/storage/v1/")) return `${SUPABASE_URL}${path}`;
+  return `${SUPABASE_URL}/storage/v1/${path.replace(/^\/+/, "")}`;
+}
+
+async function uploadPhoto(file, userId) {
+  if (!PHOTO_TYPES[file.type]) {
+    throw new Error("Use uma imagem JPG, PNG, WebP ou GIF.");
+  }
+  if (file.size > MAX_PHOTO_SIZE) {
+    throw new Error("A imagem deve ter no máximo 10 MB.");
+  }
+  const path = `${userId}/${crypto.randomUUID()}.${PHOTO_TYPES[file.type]}`;
+  await storageRequest(`object/${PHOTO_BUCKET}/${encodeStoragePath(path)}`, {
+    method:"POST",
+    headers:{ "Content-Type":file.type, "x-upsert":"false" },
+    body:file
+  });
+  return path;
+}
+
+async function createSignedPhotoUrls(paths) {
+  const uniquePaths = [...new Set(paths.filter(Boolean))];
+  if (!uniquePaths.length) return new Map();
+  const result = await storageRequest(`object/sign/${PHOTO_BUCKET}`, {
+    method:"POST",
+    body:JSON.stringify({ expiresIn:3600, paths:uniquePaths })
+  });
+  if (!Array.isArray(result) || result.length !== uniquePaths.length) {
+    throw new Error("O Supabase não retornou os links das fotos.");
+  }
+  const urls = new Map();
+  result.forEach((item, index) => {
+    if (item.error) {
+      throw new Error(item.error.message || "Não foi possível acessar uma das fotos.");
+    }
+    const signedUrl = item.signedURL || item.signedUrl;
+    if (!signedUrl) throw new Error("O Supabase não retornou um link válido para uma foto.");
+    urls.set(uniquePaths[index], resolveStorageUrl(signedUrl));
+  });
+  return urls;
+}
+
+async function deletePhoto(path) {
+  await storageRequest(`object/${PHOTO_BUCKET}`, {
+    method:"DELETE",
+    body:JSON.stringify({ prefixes:[path] })
+  });
+}
+
 function currentUserId() {
   if (!session?.user?.id) throw new Error("Não foi possível identificar sua conta. Entre novamente.");
   return session.user.id;
@@ -94,11 +177,25 @@ async function loadRecords() {
   showSyncMessage("Sincronizando acervo...");
   try {
     records = await databaseRequest("chapinhas?select=id,user_id,nome,fabricante_tinta,codigo_cor,marca_veiculo,modelo_veiculo,ano_veiculo,acabamento,localizacao,observacoes,foto_path,foto_url,created_at,updated_at&order=created_at.desc");
+    let photoError = null;
+    const photoPaths = records.map(record => record.foto_path).filter(Boolean);
+    try {
+      const photoUrls = await createSignedPhotoUrls(photoPaths);
+      records = records.map(record => ({
+        ...record,
+        foto_src:record.foto_url || photoUrls.get(record.foto_path) || null
+      }));
+    } catch (error) {
+      photoError = error;
+      records = records.map(record => ({ ...record, foto_src:record.foto_url || null }));
+    }
     recordsLoading = false;
     renderFilters();
     applyFilters();
     renderLocalImport();
-    showSyncMessage("");
+    showSyncMessage(photoError
+      ? `Acervo sincronizado, mas não foi possível carregar as fotos enviadas. ${photoError.message}`
+      : "");
   } catch (error) {
     recordsLoading = false;
     applyFilters();
@@ -227,10 +324,11 @@ function renderAuth(message = "", messageType = "error") {
 function recordCard(record) {
   const title = record.nome || "Chapinha sem nome";
   const vehicle = [record.marca_veiculo, record.modelo_veiculo, record.ano_veiculo].filter(Boolean).join(" ");
+  const photoUrl = record.foto_src || record.foto_url;
   return `
     <article class="sample-card">
-      <div class="sample-image ${record.foto_url ? "has-photo" : ""}">
-        ${record.foto_url ? `<img src="${esc(record.foto_url)}" alt="${esc(title)}">` : `<div class="swatch"></div>`}
+      <div class="sample-image ${photoUrl ? "has-photo" : ""}">
+        ${photoUrl ? `<img src="${esc(photoUrl)}" alt="${esc(title)}">` : `<div class="swatch"></div>`}
         ${record.acabamento ? `<span class="finish-tag">${esc(record.acabamento)}</span>` : ""}
       </div>
       <div class="sample-info">
@@ -324,6 +422,7 @@ function applyFilters() {
 function openRecord(record = null) {
   editing = record;
   const r = record || {nome:"",fabricante_tinta:"",codigo_cor:"",marca_veiculo:"",modelo_veiculo:"",ano_veiculo:"",acabamento:"",observacoes:"",foto_url:""};
+  const currentPhoto = r.foto_src || r.foto_url || "";
   const selectedPaint = paintBrands.find(value => value.toLocaleLowerCase("pt-BR") === (r.fabricante_tinta || "").toLocaleLowerCase("pt-BR"));
   const paintOptions = [...paintBrands, ...(r.fabricante_tinta && !selectedPaint ? [r.fabricante_tinta] : [])];
   const paintTypes = ["Poliester","Pu","Duco","Sintetico","Ultrabase"];
@@ -337,34 +436,69 @@ function openRecord(record = null) {
       <form class="record-form" id="record-form">
         <div class="form-grid">
           <label class="wide-field">Nome da cor<input name="nome" required value="${esc(r.nome)}"></label>
-          <label>Fabricante da tinta<select name="fabricante_tinta"><option value="">Selecione</option>${paintOptions.map(v => `<option value="${esc(v)}" ${((selectedPaint || r.fabricante_tinta)===v)?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
+          <label>Fabricante da tinta<input name="fabricante_tinta" value="${esc(selectedPaint || r.fabricante_tinta || "")}" list="paint-brand-options" placeholder="Digite ou selecione um fabricante" autocomplete="off"><datalist id="paint-brand-options">${paintOptions.map(v => `<option value="${esc(v)}"></option>`).join("")}</datalist></label>
           <label>Código da cor<input name="codigo_cor" value="${esc(r.codigo_cor)}"></label>
           <label>Marca do veículo<input name="marca_veiculo" value="${esc(r.marca_veiculo)}" list="car-brand-options" placeholder="Digite ou selecione uma marca" autocomplete="off"><datalist id="car-brand-options">${carBrandOptions.map(v => `<option value="${esc(v)}"></option>`).join("")}</datalist></label>
           <label>Modelo do veículo<input name="modelo_veiculo" value="${esc(r.modelo_veiculo)}"></label>
           <label>Ano do veículo<input name="ano_veiculo" value="${esc(r.ano_veiculo)}"></label>
-          <label>Tipo de Tinta<select name="acabamento"><option value="">Selecione</option>${typeOptions.map(v => `<option value="${esc(v)}" ${r.acabamento===v?"selected":""}>${esc(v)}</option>`).join("")}</select></label>
+          <label>Tipo de Tinta<input name="acabamento" value="${esc(r.acabamento)}" list="paint-type-options" placeholder="Digite ou selecione um tipo" autocomplete="off"><datalist id="paint-type-options">${typeOptions.map(v => `<option value="${esc(v)}"></option>`).join("")}</datalist></label>
           <label class="wide-field">Observações<textarea name="observacoes" rows="3">${esc(r.observacoes)}</textarea></label>
-          <label class="wide-field">Foto da chapinha<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="URL da imagem"></label>
+          <div class="wide-field photo-field">
+            <label>Enviar foto<input id="photo-file" name="foto_file" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label>
+            <p class="photo-hint">JPG, PNG, WebP ou GIF; até 10 MB.</p>
+            <div class="photo-preview" id="photo-preview">${currentPhoto ? `<img src="${esc(currentPhoto)}" alt="Pré-visualização da foto">` : "<span>Nenhuma foto selecionada</span>"}</div>
+            <label>Ou usar URL da foto<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="https://..."></label>
+          </div>
         </div>
         <div id="record-error"></div>
         <div class="dialog-actions"><button type="button" class="button outline" id="cancel-record">Cancelar</button><button type="submit" class="button primary">${record ? "Salvar alterações" : "Adicionar chapinha"}</button></div>
       </form>
     </section>`;
   document.body.appendChild(backdrop);
-  const close = () => backdrop.remove();
+  let previewObjectUrl = null;
+  const form = document.getElementById("record-form");
+  const photoInput = document.getElementById("photo-file");
+  const preview = document.getElementById("photo-preview");
+  const close = () => {
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    backdrop.remove();
+  };
+  photoInput.onchange = () => {
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+    const file = photoInput.files[0];
+    if (file) {
+      previewObjectUrl = URL.createObjectURL(file);
+      preview.innerHTML = `<img src="${esc(previewObjectUrl)}" alt="Pré-visualização da foto">`;
+    } else {
+      preview.innerHTML = currentPhoto
+        ? `<img src="${esc(currentPhoto)}" alt="Pré-visualização da foto">`
+        : "<span>Nenhuma foto selecionada</span>";
+    }
+  };
   backdrop.onclick = event => { if (event.target === backdrop) close(); };
   document.getElementById("close-dialog").onclick = close;
   document.getElementById("cancel-record").onclick = close;
-  document.getElementById("record-form").onsubmit = async event => {
+  form.onsubmit = async event => {
     event.preventDefault();
     const form = event.target;
     const submitButton = form.querySelector('button[type="submit"]');
     const errorBox = document.getElementById("record-error");
     submitButton.disabled = true;
     errorBox.innerHTML = "";
+    let uploadedPhotoPath = null;
+    let savedConfirmed = false;
     try {
       const values = Object.fromEntries(new FormData(form).entries());
       const userId = currentUserId();
+      const photoFile = photoInput.files[0];
+      let uploadedPhotoUrl = null;
+      if (photoFile) {
+        uploadedPhotoPath = await uploadPhoto(photoFile, userId);
+        const signedUrls = await createSignedPhotoUrls([uploadedPhotoPath]);
+        uploadedPhotoUrl = signedUrls.get(uploadedPhotoPath);
+      }
+      const photoUrl = String(values.foto_url || "").trim();
       const payload = {
         user_id:userId,
         nome:values.nome.trim(),
@@ -376,8 +510,8 @@ function openRecord(record = null) {
         acabamento:values.acabamento || null,
         localizacao:record?.localizacao || null,
         observacoes:values.observacoes || null,
-        foto_path:record?.foto_path || null,
-        foto_url:values.foto_url || null
+        foto_path:uploadedPhotoPath || (photoUrl ? null : record?.foto_path || null),
+        foto_url:uploadedPhotoPath ? null : photoUrl || null
       };
       const saved = record
         ? await databaseRequest(`chapinhas?id=eq.${encodeURIComponent(record.id)}&user_id=eq.${encodeURIComponent(userId)}`, {
@@ -393,13 +527,35 @@ function openRecord(record = null) {
       if (!Array.isArray(saved) || !saved[0]) {
         throw new Error("O banco não confirmou a gravação da chapinha.");
       }
-      if (record) records = records.map(item => item.id === record.id ? saved[0] : item);
-      else records.unshift(saved[0]);
+      savedConfirmed = true;
+      const savedRecord = {
+        ...saved[0],
+        foto_src:uploadedPhotoUrl || (saved[0].foto_path === record?.foto_path ? record?.foto_src : null) || saved[0].foto_url || null
+      };
+      if (record) records = records.map(item => item.id === record.id ? savedRecord : item);
+      else records.unshift(savedRecord);
+      let photoCleanupWarning = "";
+      if (record?.foto_path && record.foto_path !== savedRecord.foto_path) {
+        try {
+          await deletePhoto(record.foto_path);
+        } catch (error) {
+          photoCleanupWarning = `A chapinha foi salva, mas a foto anterior não pôde ser removida do armazenamento. ${error.message}`;
+        }
+      }
       close();
       renderFilters();
       applyFilters();
+      if (photoCleanupWarning) showSyncMessage(photoCleanupWarning, "error");
     } catch (error) {
-      errorBox.innerHTML = `<p class="alert error">${esc(error.message)}</p>`;
+      let message = error.message;
+      if (uploadedPhotoPath && !savedConfirmed) {
+        try {
+          await deletePhoto(uploadedPhotoPath);
+        } catch (cleanupError) {
+          message += ` A foto enviada também não pôde ser removida do armazenamento. ${cleanupError.message}`;
+        }
+      }
+      errorBox.innerHTML = `<p class="alert error">${esc(message)}</p>`;
       submitButton.disabled = false;
     }
   };
@@ -409,6 +565,7 @@ async function deleteRecord(id) {
   if (!confirm("Deseja excluir esta chapinha?")) return;
   try {
     const userId = currentUserId();
+    const record = records.find(item => String(item.id) === String(id));
     const deleted = await databaseRequest(`chapinhas?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(userId)}`, {
       method:"DELETE",
       headers:{ Prefer:"return=representation" }
@@ -419,6 +576,13 @@ async function deleteRecord(id) {
     records = records.filter(record => String(record.id) !== String(id));
     renderFilters();
     applyFilters();
+    if (record?.foto_path) {
+      try {
+        await deletePhoto(record.foto_path);
+      } catch (error) {
+        showSyncMessage(`A chapinha foi excluída, mas a foto não pôde ser removida do armazenamento. ${error.message}`, "error");
+      }
+    }
   } catch (error) {
     showSyncMessage(`Não foi possível excluir a chapinha. ${error.message}`, "error");
   }
