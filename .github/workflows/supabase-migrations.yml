@@ -40,4 +40,4 @@ jobs:
           fi
 
       - name: Apply pending migrations
-        run: supabase db push --db-url "$SUPABASE_DB_URL" --yes
+        run: supabase db push --remote="$SUPABASE_DB_URL" --yes
