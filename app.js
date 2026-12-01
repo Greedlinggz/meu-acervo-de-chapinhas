@@ -21,11 +21,28 @@ const paintBrands = ["Lazzuril", "Brazilian", "Weg", "Maquina"];
 let mode = "login";
 let editing = null;
 let filterOpen = false;
+let profilePhotoPreviewUrl = null;
 
 const carBrands = ["Abarth","Acura","Alfa Romeo","Audi","BAIC","BMW","BYD","CAOA Chery","Changan","Chery","Chevrolet","Chrysler","Citroën","Dodge","Ferrari","Fiat","Ford","GAC","Geely","Genesis","GWM","Honda","Hyundai","JAC Motors","Jaecoo","Jaguar","Jeep","Kia","Lamborghini","Land Rover","Lexus","Lifan","Maserati","Mazda","Mercedes-Benz","MG","Mini","Mitsubishi","Nissan","Omoda","Peugeot","Porsche","Ram","Renault","Seat","Škoda","Subaru","Suzuki","Toyota","Troller","Volkswagen","Volvo"];
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
+}
+
+function clearProfilePhotoPreview() {
+  if (profilePhotoPreviewUrl) URL.revokeObjectURL(profilePhotoPreviewUrl);
+  profilePhotoPreviewUrl = null;
+}
+
+function isAdult(birthDate) {
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(birthDate || ""))) return false;
+  const [year, month, day] = birthDate.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return false;
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  if (today.getMonth() + 1 < month || (today.getMonth() + 1 === month && today.getDate() < day)) age -= 1;
+  return age >= 18;
 }
 
 async function requestJson(url, options) {
@@ -64,6 +81,28 @@ async function auth(endpoint, body) {
     headers:{ apikey:SUPABASE_KEY, "Content-Type":"application/json" },
     body:JSON.stringify(body)
   });
+}
+
+async function updateAuthProfile(userMetadata, canRefresh = true) {
+  if (!session?.access_token) throw new Error("Sua sessão expirou. Entre novamente.");
+  try {
+    return await requestJson(`${SUPABASE_URL}/auth/v1/user`, {
+      method:"PUT",
+      headers:{
+        apikey:SUPABASE_KEY,
+        Authorization:`Bearer ${session.access_token}`,
+        "Content-Type":"application/json"
+      },
+      body:JSON.stringify({ data:userMetadata })
+    });
+  } catch (error) {
+    if (error.status === 401 && canRefresh && session.refresh_token) {
+      session = await auth("token?grant_type=refresh_token", { refresh_token:session.refresh_token });
+      localStorage.setItem(sessionKey, JSON.stringify(session));
+      return updateAuthProfile(userMetadata, false);
+    }
+    throw error;
+  }
 }
 
 async function databaseRequest(path, options = {}, canRefresh = true) {
@@ -116,14 +155,14 @@ function resolveStorageUrl(path) {
   return `${SUPABASE_URL}/storage/v1/${path.replace(/^\/+/, "")}`;
 }
 
-async function uploadPhoto(file, userId) {
+async function uploadPhoto(file, userId, folder = "") {
   if (!PHOTO_TYPES[file.type]) {
     throw new Error("Use uma imagem JPG, PNG, WebP ou GIF.");
   }
   if (file.size > MAX_PHOTO_SIZE) {
     throw new Error("A imagem deve ter no máximo 10 MB.");
   }
-  const path = `${userId}/${crypto.randomUUID()}.${PHOTO_TYPES[file.type]}`;
+  const path = [userId,folder,`${crypto.randomUUID()}.${PHOTO_TYPES[file.type]}`].filter(Boolean).join("/");
   await storageRequest(`object/${PHOTO_BUCKET}/${encodeStoragePath(path)}`, {
     method:"POST",
     headers:{ "Content-Type":file.type, "x-upsert":"false" },
@@ -244,10 +283,10 @@ async function importLocalRecords() {
       codigo_cor:record.codigo_cor || null,
       marca_veiculo:record.marca_veiculo || null,
       modelo_veiculo:record.modelo_veiculo || null,
-      ano_veiculo:record.ano_veiculo || null,
+      ano_veiculo:record.ano_veiculo || "",
       acabamento:record.acabamento || null,
-      localizacao:record.localizacao || null,
-      observacoes:record.observacoes || null,
+      localizacao:record.localizacao || "",
+      observacoes:record.observacoes || "",
       foto_path:record.foto_path || null,
       foto_url:record.foto_url || null,
       created_at:record.created_at || now,
@@ -280,13 +319,14 @@ function renderAuth(message = "", messageType = "error") {
       <p>${mode === "login" ? "Guarde as informações das suas chapinhas em um só lugar." : "Organize suas chapinhas e consulte seu acervo a qualquer momento."}</p>
       ${message ? `<p class="alert ${messageType}">${esc(message)}</p>` : ""}
       <form id="auth-form" class="form-stack">
-        ${mode === "signup" ? `<label>Nome completo<input id="full-name" type="text" required autocomplete="name"></label>` : ""}
+        ${mode === "signup" ? `<label>Nome completo<input id="full-name" type="text" required autocomplete="name"></label><label>Data de nascimento<input id="birth-date" type="date" required autocomplete="bday"></label><label class="privacy-ack"><input id="privacy-ack" type="checkbox" required><span>Li e estou ciente da <a href="privacy.html" target="_blank" rel="noopener noreferrer">Política de Privacidade</a>.</span></label>` : ""}
         <label>E-mail<input id="email" type="email" required autocomplete="email"></label>
         <label>Senha<input id="password" type="password" required minlength="6" autocomplete="${mode === "login" ? "current-password" : "new-password"}"></label>
         ${mode === "signup" ? `<label>Confirmar senha<input id="confirm-password" type="password" required minlength="6" autocomplete="new-password"></label>` : ""}
         <button class="button primary full-width" type="submit">${mode === "login" ? "Entrar" : "Cadastrar"}</button>
       </form>
       <p class="auth-switch">${mode === "login" ? "Ainda não tem uma conta?" : "Já tem uma conta?"} <button class="text-button" id="switch-auth">${mode === "login" ? "Cadastre-se" : "Entrar"}</button></p>
+      <p class="privacy-login-link"><a href="privacy.html" target="_blank" rel="noopener noreferrer">Política de Privacidade</a></p>
     </main>`;
   document.getElementById("switch-auth").onclick = () => { mode = mode === "login" ? "signup" : "login"; renderAuth(); };
   document.getElementById("auth-form").onsubmit = async event => {
@@ -294,6 +334,7 @@ function renderAuth(message = "", messageType = "error") {
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
     const fullName = mode === "signup" ? document.getElementById("full-name").value.trim() : "";
+    const birthDate = mode === "signup" ? document.getElementById("birth-date").value : "";
     try {
       let data;
       if (mode === "signup") {
@@ -301,7 +342,11 @@ function renderAuth(message = "", messageType = "error") {
           renderAuth("As senhas não correspondem.");
           return;
         }
-        data = await auth("signup", { email, password, data: { full_name: fullName } });
+        if (!isAdult(birthDate)) {
+          renderAuth("O cadastro está disponível somente para pessoas com 18 anos ou mais.");
+          return;
+        }
+        data = await auth("signup", { email, password, data: { full_name: fullName, birth_date:birthDate } });
       } else {
         data = await auth("token?grant_type=password", { email, password });
       }
@@ -345,11 +390,16 @@ function recordCard(record) {
 }
 
 function renderApp() {
+  if (!isAdult(session?.user?.user_metadata?.birth_date)) {
+    renderProfileSettings("Para usar o acervo, informe uma data de nascimento que confirme que você tem 18 anos ou mais.", "error");
+    return;
+  }
+  clearProfilePhotoPreview();
   $app.className = "app-shell";
   $app.innerHTML = `
     <header class="topbar">
-      <div class="wordmark"><span class="brand-mark small-mark">C</span><span>Acervo.</span></div>
-      <div class="account-actions"><button class="text-button" id="logout">Sair</button></div>
+      <button type="button" class="wordmark brand-home" id="brand-home" aria-label="Voltar ao acervo"><span class="brand-mark small-mark">C</span><span>Acervo.</span></button>
+      <div class="account-actions">${renderAccountMenu()}</div>
     </header>
     <main class="content">
       <div class="intro-row">
@@ -367,13 +417,236 @@ function renderApp() {
       <div id="cards" class="card-grid"></div>
     </main>
     <footer class="footer-note">Meu Acervo de Chapinhas</footer>`;
-  document.getElementById("logout").onclick = () => { session = null; localStorage.removeItem(sessionKey); renderAuth(); };
+  bindAccountMenu();
   document.getElementById("add-record").onclick = () => openRecord();
   document.getElementById("toggle-filter").onclick = () => { filterOpen = !filterOpen; renderFilters(); applyFilters(); };
   document.getElementById("search").oninput = applyFilters;
   renderFilters();
   applyFilters();
   loadRecords();
+}
+
+function renderAccountMenu() {
+  return `
+    <details class="profile-menu">
+      <summary class="button outline profile-trigger">Perfil <span aria-hidden="true">▾</span></summary>
+      <div class="profile-dropdown">
+        <button type="button" id="open-profile-settings">Configurações</button>
+        <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacidade e LGPD</a>
+        <button type="button" id="logout">Sair</button>
+      </div>
+    </details>`;
+}
+
+function bindAccountMenu() {
+  document.getElementById("brand-home").onclick = renderApp;
+  document.getElementById("open-profile-settings").onclick = () => renderProfileSettings();
+  document.getElementById("logout").onclick = () => {
+    clearProfilePhotoPreview();
+    session = null;
+    localStorage.removeItem(sessionKey);
+    renderAuth();
+  };
+}
+
+async function exportUserData() {
+  const button = document.getElementById("download-user-data");
+  const message = document.getElementById("privacy-message");
+  button.disabled = true;
+  message.textContent = "Preparando seus dados...";
+  message.className = "privacy-message";
+  try {
+    const user = session.user;
+    const metadata = user.user_metadata || {};
+    const chapinhas = await databaseRequest("chapinhas?select=id,user_id,nome,fabricante_tinta,codigo_cor,marca_veiculo,modelo_veiculo,ano_veiculo,acabamento,localizacao,observacoes,foto_path,foto_url,created_at,updated_at&order=created_at.desc");
+    const photoPaths = [
+      ...chapinhas.map(record => record.foto_path).filter(Boolean),
+      metadata.avatar_path
+    ].filter(Boolean);
+    const signedUrls = await createSignedPhotoUrls(photoPaths);
+    const data = {
+      exportado_em: new Date().toISOString(),
+      conta: {
+        email:user.email || "",
+        nome_completo:metadata.full_name || "",
+        nome_usuario:metadata.username || "",
+        telefone:metadata.phone || "",
+        data_nascimento:metadata.birth_date || "",
+        foto_perfil_caminho:metadata.avatar_path || "",
+        foto_perfil_url_temporaria:metadata.avatar_path ? signedUrls.get(metadata.avatar_path) || null : null
+      },
+      chapinhas:chapinhas.map(record => ({
+        ...record,
+        foto_url_temporaria:record.foto_path ? signedUrls.get(record.foto_path) || null : null
+      })),
+      registros_pendentes_neste_navegador:pendingLocalRecords
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type:"application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `meus-dados-lgpd-${new Date().toISOString().slice(0,10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.textContent = "Arquivo preparado. Os links temporários para fotos expiram em uma hora.";
+    message.className = "privacy-message success";
+  } catch (error) {
+    message.textContent = `Não foi possível exportar seus dados. ${error.message}`;
+    message.className = "privacy-message error";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function renderProfileSettings(message = "", messageType = "success") {
+  clearProfilePhotoPreview();
+  const user = session?.user || {};
+  const metadata = user.user_metadata || {};
+  const deletionSubject = encodeURIComponent("Solicitação LGPD - exclusão de dados");
+  const deletionBody = encodeURIComponent(`Olá, ${user.email || ""}.\n\nSolicito a exclusão dos meus dados e da minha conta no Meu Acervo de Chapinhas, conforme a LGPD.\n\nE-mail da conta: ${user.email || ""}`);
+  const deletionMailto = `mailto:Fizzcado@gmail.com?subject=${deletionSubject}&body=${deletionBody}`;
+  let avatarUrl = "";
+  if (metadata.avatar_path) {
+    try {
+      const signedUrls = await createSignedPhotoUrls([metadata.avatar_path]);
+      avatarUrl = signedUrls.get(metadata.avatar_path) || "";
+    } catch (error) {
+      message = message
+        ? `${message} Não foi possível carregar a foto de perfil. ${error.message}`
+        : `Não foi possível carregar a foto de perfil. ${error.message}`;
+      messageType = "error";
+    }
+  }
+  const displayName = metadata.username || metadata.full_name || user.email || "P";
+  const avatarContent = avatarUrl
+    ? `<img src="${esc(avatarUrl)}" alt="Foto de perfil">`
+    : esc(displayName.charAt(0).toLocaleUpperCase("pt-BR"));
+  $app.className = "app-shell";
+  $app.innerHTML = `
+    <header class="topbar">
+      <button type="button" class="wordmark brand-home" id="brand-home" aria-label="Voltar ao acervo"><span class="brand-mark small-mark">C</span><span>Acervo.</span></button>
+      <div class="account-actions">${renderAccountMenu()}</div>
+    </header>
+    <main class="content profile-page">
+      <button class="text-button profile-back" id="back-to-library">← Voltar ao acervo</button>
+      <div class="profile-page-heading">
+        <p class="eyebrow">SUA CONTA</p>
+        <h1>Configurações</h1>
+        <p class="subheading">Mantenha suas informações de perfil atualizadas.</p>
+      </div>
+      <section class="profile-card">
+        <div class="profile-card-heading">
+          <div class="profile-avatar-area">
+            <div class="profile-avatar">${avatarContent}</div>
+            <label class="profile-photo-button" for="profile-photo-file">${metadata.avatar_path ? "Alterar foto" : "Adicionar foto"}
+              <input id="profile-photo-file" class="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+            </label>
+            <span class="profile-photo-hint">JPG, PNG, WebP ou GIF · até 10 MB</span>
+          </div>
+          <div><h2>Informações pessoais</h2><p>Esses dados ajudam a personalizar sua conta.</p></div>
+        </div>
+        ${message ? `<p class="alert ${messageType}" id="profile-message">${esc(message)}</p>` : ""}
+        <form id="profile-form" class="profile-form">
+          <label class="profile-field-wide">E-mail<input type="email" value="${esc(user.email || "")}" readonly><span class="profile-field-note">O e-mail da conta não pode ser alterado aqui.</span></label>
+          <label>Nome de usuário<input name="username" type="text" value="${esc(metadata.username || metadata.full_name || "")}" autocomplete="nickname" required></label>
+          <label>Telefone<input name="phone" type="tel" value="${esc(metadata.phone || "")}" autocomplete="tel" placeholder="(00) 00000-0000"></label>
+          <label class="profile-field-wide">Data de nascimento<input name="birth_date" type="date" value="${esc(metadata.birth_date || "")}" autocomplete="bday" required></label>
+          <div class="profile-form-actions"><button class="button primary" type="submit">Salvar alterações</button></div>
+        </form>
+      </section>
+      <section class="privacy-rights-card">
+        <p class="eyebrow">SEUS DIREITOS</p>
+        <h2>Privacidade e seus dados</h2>
+        <p>Baixe uma cópia dos dados da sua conta ou solicite a exclusão pelo contato de privacidade.</p>
+        <div class="privacy-actions">
+          <button type="button" class="button outline" id="download-user-data">Baixar meus dados</button>
+          <a class="button outline" href="${deletionMailto}">Solicitar exclusão por e-mail</a>
+          <a class="privacy-policy-link" href="privacy.html" target="_blank" rel="noopener noreferrer">Ler Política de Privacidade</a>
+          <button type="button" class="button quiet" id="clear-local-data">Limpar dados deste navegador e sair</button>
+        </div>
+        <p id="privacy-message" class="privacy-message" aria-live="polite">Limpar os dados deste navegador não apaga o acervo sincronizado no Supabase.</p>
+      </section>
+    </main>
+    <footer class="footer-note">Meu Acervo de Chapinhas</footer>`;
+  bindAccountMenu();
+  document.getElementById("download-user-data").onclick = () => exportUserData();
+  document.getElementById("clear-local-data").onclick = () => {
+    if (!confirm("Isso removerá a sessão e os registros pendentes deste navegador, mas não apagará seu acervo sincronizado. Continuar?")) return;
+    clearProfilePhotoPreview();
+    localStorage.removeItem(sessionKey);
+    localStorage.removeItem(localRecordsKey);
+    pendingLocalRecords = [];
+    session = null;
+    renderAuth("Os dados locais foram removidos. O acervo sincronizado continua na sua conta.", "success");
+  };
+  document.getElementById("back-to-library").onclick = renderApp;
+  const profilePhotoInput = document.getElementById("profile-photo-file");
+  const profileAvatar = document.querySelector(".profile-avatar");
+  profilePhotoInput.onchange = () => {
+    const file = profilePhotoInput.files[0];
+    if (!file) return;
+    clearProfilePhotoPreview();
+    profilePhotoPreviewUrl = URL.createObjectURL(file);
+    profileAvatar.innerHTML = `<img src="${esc(profilePhotoPreviewUrl)}" alt="Pré-visualização da foto de perfil">`;
+  };
+  document.getElementById("profile-form").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = form.querySelector('button[type="submit"]');
+    submitButton.disabled = true;
+    let uploadedAvatarPath = null;
+    let avatarSaved = false;
+    const previousAvatarPath = session.user?.user_metadata?.avatar_path || "";
+    try {
+      const values = Object.fromEntries(new FormData(form).entries());
+      const birthDate = String(values.birth_date || "");
+      if (!isAdult(birthDate)) throw new Error("O acervo está disponível somente para pessoas com 18 anos ou mais.");
+      const photoFile = profilePhotoInput.files[0];
+      if (photoFile) uploadedAvatarPath = await uploadPhoto(photoFile, currentUserId(), "profile");
+      const userMetadata = {
+        ...(session.user?.user_metadata || {}),
+        username:String(values.username || "").trim(),
+        phone:String(values.phone || "").trim(),
+        birth_date:String(values.birth_date || ""),
+        avatar_path:uploadedAvatarPath || previousAvatarPath || null
+      };
+      const updatedUser = await updateAuthProfile(userMetadata);
+      if (!updatedUser?.id) throw new Error("O Supabase não confirmou a atualização do perfil.");
+      avatarSaved = true;
+      session.user = updatedUser;
+      localStorage.setItem(sessionKey, JSON.stringify(session));
+      clearProfilePhotoPreview();
+      let saveMessage = "Suas informações foram salvas.";
+      let saveMessageType = "success";
+      if (uploadedAvatarPath && previousAvatarPath && previousAvatarPath !== uploadedAvatarPath) {
+        try {
+          await deletePhoto(previousAvatarPath);
+        } catch (error) {
+          saveMessage = `Perfil salvo, mas a foto anterior não pôde ser removida. ${error.message}`;
+          saveMessageType = "error";
+        }
+      }
+      renderProfileSettings(saveMessage, saveMessageType);
+    } catch (error) {
+      if (uploadedAvatarPath && !avatarSaved) {
+        let errorMessage = error.message;
+        try {
+          await deletePhoto(uploadedAvatarPath);
+        } catch (cleanupError) {
+          errorMessage += ` A foto enviada também não pôde ser removida. ${cleanupError.message}`;
+        }
+        error.message = errorMessage;
+      }
+      const messageBox = document.getElementById("profile-message");
+      if (messageBox) {
+        messageBox.className = "alert error";
+        messageBox.textContent = error.message;
+      } else {
+        form.insertAdjacentHTML("beforebegin", `<p class="alert error" id="profile-message">${esc(error.message)}</p>`);
+      }
+      submitButton.disabled = false;
+    }
+  };
 }
 
 function unique(field) {
@@ -444,10 +717,17 @@ function openRecord(record = null) {
           <label>Tipo de Tinta<input name="acabamento" value="${esc(r.acabamento)}" list="paint-type-options" placeholder="Digite ou selecione um tipo" autocomplete="off"><datalist id="paint-type-options">${typeOptions.map(v => `<option value="${esc(v)}"></option>`).join("")}</datalist></label>
           <label class="wide-field">Observações<textarea name="observacoes" rows="3">${esc(r.observacoes)}</textarea></label>
           <div class="wide-field photo-field">
-            <label>Enviar foto<input id="photo-file" name="foto_file" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label>
-            <p class="photo-hint">JPG, PNG, WebP ou GIF; até 10 MB.</p>
-            <div class="photo-preview" id="photo-preview">${currentPhoto ? `<img src="${esc(currentPhoto)}" alt="Pré-visualização da foto">` : "<span>Nenhuma foto selecionada</span>"}</div>
-            <label>Ou usar URL da foto<input name="foto_url" type="url" value="${esc(r.foto_url || "")}" placeholder="https://..."></label>
+            <p class="photo-heading">Foto da chapinha</p>
+            <div class="photo-upload-layout${currentPhoto ? " has-photo" : ""}" id="photo-upload-layout">
+              <label class="photo-dropzone" for="photo-file">
+                <span class="photo-upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 9v9a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V9A1.5 1.5 0 0 1 4 7.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.25" stroke="currentColor" stroke-width="1.6"/></svg></span>
+                <span class="photo-upload-title">Adicione uma foto</span>
+                <span class="photo-upload-hint">JPG, PNG, WebP ou GIF · até 10 MB</span>
+                <span class="button outline photo-select-button">Escolher imagem</span>
+                <input id="photo-file" class="photo-file-input" name="foto_file" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+              </label>
+              <div class="photo-preview" id="photo-preview">${currentPhoto ? `<img src="${esc(currentPhoto)}" alt="Pré-visualização da foto">` : ""}</div>
+            </div>
           </div>
         </div>
         <div id="record-error"></div>
@@ -459,6 +739,7 @@ function openRecord(record = null) {
   const form = document.getElementById("record-form");
   const photoInput = document.getElementById("photo-file");
   const preview = document.getElementById("photo-preview");
+  const photoUploadLayout = document.getElementById("photo-upload-layout");
   const close = () => {
     if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
     backdrop.remove();
@@ -473,8 +754,9 @@ function openRecord(record = null) {
     } else {
       preview.innerHTML = currentPhoto
         ? `<img src="${esc(currentPhoto)}" alt="Pré-visualização da foto">`
-        : "<span>Nenhuma foto selecionada</span>";
+        : "";
     }
+    photoUploadLayout.classList.toggle("has-photo", Boolean(file || currentPhoto));
   };
   backdrop.onclick = event => { if (event.target === backdrop) close(); };
   document.getElementById("close-dialog").onclick = close;
@@ -498,7 +780,6 @@ function openRecord(record = null) {
         const signedUrls = await createSignedPhotoUrls([uploadedPhotoPath]);
         uploadedPhotoUrl = signedUrls.get(uploadedPhotoPath);
       }
-      const photoUrl = String(values.foto_url || "").trim();
       const payload = {
         user_id:userId,
         nome:values.nome.trim(),
@@ -506,12 +787,12 @@ function openRecord(record = null) {
         codigo_cor:values.codigo_cor || null,
         marca_veiculo:values.marca_veiculo || null,
         modelo_veiculo:values.modelo_veiculo || null,
-        ano_veiculo:values.ano_veiculo || null,
+        ano_veiculo:values.ano_veiculo || "",
         acabamento:values.acabamento || null,
-        localizacao:record?.localizacao || null,
-        observacoes:values.observacoes || null,
-        foto_path:uploadedPhotoPath || (photoUrl ? null : record?.foto_path || null),
-        foto_url:uploadedPhotoPath ? null : photoUrl || null
+        localizacao:record?.localizacao || "",
+        observacoes:values.observacoes || "",
+        foto_path:uploadedPhotoPath || record?.foto_path || null,
+        foto_url:uploadedPhotoPath ? null : record?.foto_url || null
       };
       const saved = record
         ? await databaseRequest(`chapinhas?id=eq.${encodeURIComponent(record.id)}&user_id=eq.${encodeURIComponent(userId)}`, {

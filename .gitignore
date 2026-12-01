@@ -4,5 +4,6 @@
 .vercel/
 node_modules/
 dist/
+meus-dados-lgpd-*.json
 Thumbs.db
 .DS_Store
