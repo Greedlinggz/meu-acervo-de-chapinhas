@@ -40,4 +40,18 @@ jobs:
           fi
 
       - name: Apply pending migrations
-        run: supabase db push --remote="$SUPABASE_DB_URL" --yes
+        run: |
+          case "$SUPABASE_DB_URL" in
+            postgres://*)
+              db_url="postgresql://${SUPABASE_DB_URL#postgres://}"
+              ;;
+            postgresql://*)
+              db_url="$SUPABASE_DB_URL"
+              ;;
+            *)
+              echo "::error::SUPABASE_DB_URL must be a PostgreSQL connection URI."
+              exit 1
+              ;;
+          esac
+
+          supabase db push --remote="$db_url" --yes
